@@ -135,6 +135,7 @@ impl Storage {
 struct CreateProjectRequest {
     name: String,
     path: Option<String>,
+    git_url: Option<String>,
     preview_port: Option<u16>,
 }
 
@@ -156,7 +157,24 @@ async fn create_project(
         .path
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("workspaces").join(&req.name));
-    std::fs::create_dir_all(&base).map_err(actix_web::error::ErrorInternalServerError)?;
+    
+    if !base.exists() {
+        std::fs::create_dir_all(&base).map_err(actix_web::error::ErrorInternalServerError)?;
+    }
+
+    if let Some(git_url) = req.git_url {
+        // Simple git clone - in a production app we might want to check if dir is empty etc.
+        let status = Command::new("git")
+            .args(["clone", &git_url, "."])
+            .current_dir(&base)
+            .status()
+            .await
+            .map_err(actix_web::error::ErrorInternalServerError)?;
+        
+        if !status.success() {
+            return Err(actix_web::error::ErrorInternalServerError("Git clone failed"));
+        }
+    }
 
     let project = Project {
         id: Uuid::new_v4(),
