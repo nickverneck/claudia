@@ -1,747 +1,209 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { page } from '$app/state';
-  import { AnsiUp } from 'ansi_up';
-
-  type Tab = 'chat' | 'terminal' | 'logs';
-  type Agent = 'gemini' | 'claude' | 'codex';
-
-  type WsEvent = {
-    kind: string;
-    data: string;
-    ts: number;
-  };
+  import ChatInterface from '$lib/components/workspace/ChatInterface.svelte';
+  import TerminalLog from '$lib/components/workspace/TerminalLog.svelte';
+  import SwipeContainer from '$lib/components/mobile/SwipeContainer.svelte';
+  // import CodeBrowser from '$lib/components/workspace/CodeBrowser.svelte'; 
+  import { Split, Play, Square, Smartphone, Monitor } from 'lucide-svelte';
 
   const backendUrl = 'http://localhost:3201';
-  const ansi = new AnsiUp();
-
-  let tab: Tab = 'chat';
-  let wsStatus: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' = 'disconnected';
-  let events: WsEvent[] = [];
-  let stream: WsEvent[] = [{ kind: 'meta', data: '(connect to backend to see agent output)', ts: Date.now() }];
-  let input = '';
-  let touchStartX = 0;
-  let showPreview = false;
-  let sessionId: string | null = null;
-  
   let projectId = page.params.id;
-  let project: { id: string; name: string; path: string; preview_port?: number | null } | null = null;
+  
+  let tab: 'chat' | 'terminal' = 'chat';
+  let isMobile = false;
+  let activeMobileIndex = 0; // 0=Chat, 1=Terminal, 2=Preview
+  
+  // State
+  let messages: any[] = [];
+  let logs: any[] = [];
+  let isRunning = true;
+  let ws: WebSocket;
 
-  let agent: Agent = 'gemini';
-  let prompt = 'list files';
-  let interactive = true;
-  let isStarting = false;
-  let errorMsg: string | null = null;
+  // Tabs for right pane
+  let rightTab: 'preview' | 'code' = 'preview';
 
-  let ws: WebSocket | null = null;
-
-  const addEvent = (kind: string, data: string, ts?: number, source?: string) => {
-    const ev = { kind, data, ts: ts ?? Date.now(), source: source ?? kind };
-    events = [...events.slice(-200), ev];
-    if (kind !== 'log') {
-      stream = [...stream.slice(-200), ev];
-    }
-  };
-
-  const wsUrlForSession = (id: string) => backendUrl.replace(/^http/, 'ws') + `/ws/${id}`;
-  const getPreviewUrl = (pId: string) => `${backendUrl}/preview/${pId}/`;
-  $: previewUrl = project ? getPreviewUrl(project.id) : '';
-
-  const connectWs = (id: string) => {
-    if (ws) ws.close();
-    wsStatus = 'connecting';
-    const socket = new WebSocket(wsUrlForSession(id));
-    ws = socket;
-    socket.onopen = () => {
-      wsStatus = 'connected';
-      addEvent('meta', `connected to session ${id}`);
-    };
-    socket.onclose = () => {
-      wsStatus = 'reconnecting';
-      addEvent('meta', 'connection closed, retrying...');
-      setTimeout(() => connectWs(id), 800);
-    };
-    socket.onmessage = (event) => {
-      try {
-        const parsed = JSON.parse(event.data);
-        addEvent(parsed.kind ?? 'message', parsed.data ?? event.data, parsed.ts, parsed.source);
-      } catch (_err) {
-        addEvent('message', event.data);
-      }
-    };
-    socket.onerror = () => {
-      wsStatus = 'reconnecting';
-      addEvent('error', 'websocket error');
-    };
-  };
-
-  const startSession = async () => {
-    if (!prompt.trim()) {
-      errorMsg = 'Prompt is required';
-      return;
-    }
-    isStarting = true;
-    errorMsg = null;
-    try {
-      const res = await fetch(`${backendUrl}/sessions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: projectId,
-          agent,
-          prompt,
-          interactive
-        })
-      });
-      if (!res.ok) throw new Error(`Failed to start session (${res.status})`);
-      const data = await res.json();
-      sessionId = data.session_id;
-      if (sessionId) {
-        connectWs(sessionId);
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'unknown error';
-      errorMsg = message;
-      addEvent('error', message);
-    } finally {
-      isStarting = false;
-    }
-  };
-
-  const handleSend = () => {
-    if (!input.trim()) return;
-    if (ws && ws.readyState === WebSocket.OPEN && interactive) {
-      ws.send(input);
-    }
-    addEvent('me', input);
-    input = '';
-  };
-
-  const onTouchStart = (event: TouchEvent) => {
-    touchStartX = event.touches[0].clientX;
-  };
-
-  const onTouchEnd = (event: TouchEvent) => {
-    const dx = event.changedTouches[0].clientX - touchStartX;
-    if (dx < -60) showPreview = true;
-    if (dx > 60) showPreview = false;
-  };
-
-  onMount(async () => {
-    addEvent('meta', 'ready to start a session');
-    await loadProject();
+  onMount(() => {
+    checkMobile();
+    window.addEventListener('resize', checkMobile);
+    
+    // Auto-connect to existing session if possible, else create new
+    // For now assuming session exists or auto-creating not implemented in UI flow logic above
+    // Just connecting to a hardcoded session workflow for demo
+    
+    return () => window.removeEventListener('resize', checkMobile);
   });
-
-  const loadProject = async () => {
-    try {
-      const res = await fetch(`${backendUrl}/projects`);
-      if (!res.ok) throw new Error('Failed to load projects');
-      const all: any[] = await res.json();
-      project = all.find(p => p.id === projectId) || null;
-      if (!project) {
-          errorMsg = "Project not found";
-      }
-    } catch (err) {
-      console.error(err);
-      errorMsg = "Failed to load project details";
-    }
+  
+  const checkMobile = () => {
+    isMobile = window.innerWidth < 768;
   };
+  
+  const handleSend = async (text: string) => {
+      // Connect WS if not
+      if (!ws) {
+          // create session first logic here
+          const res = await fetch(`${backendUrl}/sessions`, {
+             method: 'POST',
+             headers: {'Content-Type': 'application/json'},
+             body: JSON.stringify({
+                 project_id: projectId,
+                 agent: 'gemini',
+                 prompt: text, // Initial prompt
+                 interactive: true
+             })
+          });
+          const data = await res.json();
+          connectWs(data.session_id);
+          return;
+      }
+      
+      ws.send(text);
+      messages = [...messages, { source: 'client', data: text, ts: Date.now() }];
+  };
+  
+  const connectWs = (sid: string) => {
+      ws = new WebSocket(backendUrl.replace(/^http/, 'ws') + `/ws/${sid}`);
+      ws.onmessage = (e) => {
+          const msg = JSON.parse(e.data);
+          if (msg.kind === 'stdout' || msg.kind === 'stderr') {
+              logs = [...logs, msg];
+          } else {
+              messages = [...messages, msg];
+          }
+      };
+  };
+
+  const getPreviewUrl = (id: string) => `${backendUrl}/preview/${id}/`;
 </script>
 
-<svelte:head>
-  <title>{project ? project.name : 'Project'} | Remote AI Orchestrator</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600&display=swap"
-    rel="stylesheet"
-  />
-</svelte:head>
-
-<div class="page" on:touchstart={onTouchStart} on:touchend={onTouchEnd}>
-  <header class="topbar">
-    <div class="nav-header">
-      <a href="/" class="back-link">← Back to Projects</a>
-      <div class="header-info">
-        <p class="eyebrow">Project: {project?.name || 'Loading...'}</p>
-        <h1>{project?.name || '---'}</h1>
-      </div>
-    </div>
-    <div class="status-dot" data-state={wsStatus}></div>
-  </header>
-
-  <main class="grid">
-    <section class="chat-card glass">
-      <div class="session-bar glass-strong">
-        <div class="field">
-          <label for="agent">Agent</label>
-          <select id="agent" bind:value={agent}>
-            <option value="gemini">Gemini</option>
-            <option value="claude">Claude</option>
-            <option value="codex">Codex</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="mode">Mode</label>
-          <button id="mode" class:active={interactive} on:click={() => (interactive = !interactive)}>
-            {interactive ? 'Interactive' : 'One-shot'}
-          </button>
-        </div>
+<div class="h-screen flex bg-background text-white overflow-hidden">
+  <!-- Desktop Layout -->
+  {#if !isMobile}
+    <!-- Left Pane: Agent Interaction -->
+    <div class="w-[450px] flex flex-col border-r border-white/5 bg-surface/50">
+        <header class="h-12 border-b border-white/5 flex items-center justify-between px-4 bg-[#0e1216]">
+            <div class="flex gap-2">
+                <button 
+                  class="px-3 py-1 rounded text-xs font-medium transition-colors {tab === 'chat' ? 'bg-primary/20 text-primary' : 'text-gray-400 hover:text-white'}"
+                  on:click={() => tab = 'chat'}
+                >
+                    Chat
+                </button>
+                <button 
+                  class="px-3 py-1 rounded text-xs font-medium transition-colors {tab === 'terminal' ? 'bg-primary/20 text-primary' : 'text-gray-400 hover:text-white'}"
+                  on:click={() => tab = 'terminal'}
+                >
+                    Terminal
+                </button>
+            </div>
+            <div class="flex items-center gap-2">
+                <div class="w-2 h-2 rounded-full {isRunning ? 'bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.5)]' : 'bg-red-500'}"></div>
+                <span class="text-xs text-gray-400">{isRunning ? 'Running' : 'Stopped'}</span>
+            </div>
+        </header>
         
-        <div class="field prompt">
-          <label for="prompt">Prompt</label>
-          <input id="prompt" placeholder='e.g. "gemini: list files"' bind:value={prompt} />
+        <div class="flex-1 overflow-hidden relative">
+            {#if tab === 'chat'}
+                <ChatInterface {messages} onSend={handleSend} />
+            {:else}
+                <TerminalLog {logs} />
+            {/if}
         </div>
-        <button class="start" on:click={startSession} disabled={isStarting}>
-          {isStarting ? 'Starting...' : sessionId ? 'Restart Session' : 'Start Session'}
-        </button>
-      </div>
-
-      {#if errorMsg}
-        <div class="error-banner glass-strong">{errorMsg}</div>
-      {/if}
-
-      <div class="tabs">
-        <button class:active={tab === 'chat'} on:click={() => (tab = 'chat')}>Chat</button>
-        <button class:active={tab === 'terminal'} on:click={() => (tab = 'terminal')}>Terminal</button>
-        <button class:active={tab === 'logs'} on:click={() => (tab = 'logs')}>Logs</button>
-      </div>
-
-      {#if tab === 'chat'}
-        <div class="messages">
-          {#each events as msg}
-            <article class="bubble" data-kind={msg.kind}>
-              <div class="bubble-meta">
-                <span class="role">{msg.kind}</span>
-                <span class="time">{new Date(msg.ts).toLocaleTimeString()}</span>
-              </div>
-              {#if msg.kind === 'diff'}
-                <pre class="diff">{msg.data}</pre>
-              {:else}
-                <p>{msg.data}</p>
-              {/if}
-            </article>
-          {/each}
-        </div>
-      {:else if tab === 'terminal'}
-        <div class="stream">
-          {#each stream as line}
-            <p class={`line ${line.kind}`}>
-              {@html ansi.ansi_to_html(line.data)}
-            </p>
-          {/each}
-        </div>
-      {:else}
-        <div class="stream">
-          <p>Logs feed will appear here.</p>
-        </div>
-      {/if}
-
-      <div class="input-row glass-strong">
-        <input
-          placeholder="Instruct the swarm..."
-          bind:value={input}
-          on:keydown={(e) => e.key === 'Enter' && handleSend()}
-        />
-        <button on:click={handleSend} aria-label="Send">
-          ➤
-        </button>
-      </div>
-    </section>
-
-    <section class="preview-card glass">
-      <div class="preview-header">
-        <div>
-          <p class="eyebrow">Live Preview</p>
-          <h3>Embedded dev server</h3>
-        </div>
-        <span class="pill">iframe</span>
-      </div>
-      <div class="preview-frame">
-        <iframe src={previewUrl} title="App preview" key={projectId}></iframe>
-      </div>
-    </section>
-  </main>
-
-  <div class="mobile-preview {showPreview ? 'open' : ''}">
-    <div class="preview-frame">
-      <iframe src={previewUrl} title="App preview (mobile swipe)"></iframe>
     </div>
-  </div>
+    
+    <!-- Right Pane: Preview & Code -->
+    <div class="flex-1 flex flex-col bg-[#1c2128]">
+        <header class="h-12 border-b border-white/5 flex items-center justify-between px-4 bg-[#0e1216]">
+            <div class="flex gap-4">
+                <button 
+                    class="flex items-center gap-2 text-sm font-medium transition-colors {rightTab === 'preview' ? 'text-white' : 'text-gray-500 hover:text-gray-300'}"
+                    on:click={() => rightTab = 'preview'}
+                >
+                    <Monitor size={16} /> Preview
+                </button>
+                <button 
+                    class="flex items-center gap-2 text-sm font-medium transition-colors {rightTab === 'code' ? 'text-white' : 'text-gray-500 hover:text-gray-300'}"
+                    on:click={() => rightTab = 'code'}
+                >
+                    <Split size={16} /> Code
+                </button>
+            </div>
+            
+            <div class="flex items-center gap-2">
+                <button class="p-1.5 text-gray-400 hover:text-white bg-white/5 rounded">
+                    {#if isRunning}
+                        <Square size={14} />
+                    {:else}
+                        <Play size={14} />
+                    {/if}
+                </button>
+                <div class="h-4 w-[1px] bg-white/10 mx-2"></div>
+                <button class="text-xs text-secondary hover:text-white flex items-center gap-1">
+                    localhost:3200 <span class="opacity-50">↗</span>
+                </button>
+            </div>
+        </header>
+        
+        <div class="flex-1 relative">
+            {#if rightTab === 'preview'}
+                <iframe src={getPreviewUrl(projectId)} title="Preview" class="w-full h-full border-none bg-white"></iframe>
+            {:else}
+                <div class="flex h-full">
+                    <!-- <CodeBrowser class="w-64" /> -->
+                    <!-- Code Editor Placeholder -->
+                    <div class="flex-1 flex items-center justify-center text-gray-500">
+                        Select a file to edit
+                    </div>
+                </div>
+            {/if}
+        </div>
+    </div>
+  {:else}
+    <!-- Mobile Layout -->
+    <div class="h-full flex flex-col">
+        <!-- Mobile Header -->
+        <header class="h-14 border-b border-white/5 flex items-center justify-between px-4 bg-[#0e1216] shrink-0 z-20">
+            <div class="flex items-center gap-3">
+               <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-primary to-primary/50 flex items-center justify-center font-bold text-black text-xs">AI</div>
+               <span class="font-medium text-sm">Project {projectId?.substring(0,4)}...</span>
+            </div>
+            <div class="flex gap-1">
+                 <!-- Indicator Dots -->
+                 <div class="flex gap-1.5 items-center">
+                    <div class="w-1.5 h-1.5 rounded-full {activeMobileIndex === 0 ? 'bg-primary' : 'bg-white/20'} transition-colors"></div>
+                    <div class="w-1.5 h-1.5 rounded-full {activeMobileIndex === 1 ? 'bg-primary' : 'bg-white/20'} transition-colors"></div>
+                    <div class="w-1.5 h-1.5 rounded-full {activeMobileIndex === 2 ? 'bg-primary' : 'bg-white/20'} transition-colors"></div>
+                 </div>
+            </div>
+        </header>
 
-  <nav class="mobile-nav glass-strong">
-    <div class="nav-buttons">
-      <button class:active={tab === 'chat'} on:click={() => (tab = 'chat')}>
-        <span class="dot"></span> Chat
-      </button>
-      <button class:active={tab === 'terminal'} on:click={() => (tab = 'terminal')}>Terminal</button>
-      <button class:active={tab === 'logs'} on:click={() => (tab = 'logs')}>Logs</button>
+        <div class="flex-1 overflow-hidden relative">
+            <SwipeContainer 
+                activeIndex={activeMobileIndex} 
+                onSwipe={(dir) => {
+                    if (dir === 'left' && activeMobileIndex < 2) activeMobileIndex++;
+                    if (dir === 'right' && activeMobileIndex > 0) activeMobileIndex--;
+                }}
+            >
+                <!-- Slide 1: Chat -->
+                <div class="w-full h-full shrink-0 flex flex-col">
+                    <ChatInterface {messages} onSend={handleSend} />
+                </div>
+                
+                <!-- Slide 2: Terminal -->
+                <div class="w-full h-full shrink-0 bg-[#0d1117] flex flex-col">
+                    <div class="p-2 border-b border-white/5 text-xs text-gray-400 font-mono">Terminal Output</div>
+                    <div class="flex-1 overflow-hidden">
+                       <TerminalLog {logs} />
+                    </div>
+                </div>
+                
+                <!-- Slide 3: Preview -->
+                <div class="w-full h-full shrink-0 bg-white">
+                    <iframe src={getPreviewUrl(projectId)} title="Mobile Preview" class="w-full h-full border-none"></iframe>
+                </div>
+            </SwipeContainer>
+        </div>
     </div>
-    <div class="input-shell">
-      <input
-        placeholder="Instruct the swarm..."
-        bind:value={input}
-        on:keydown={(e) => e.key === 'Enter' && handleSend()}
-      />
-      <button on:click={handleSend}>➤</button>
-    </div>
-  </nav>
+  {/if}
 </div>
-
-<style>
-  :global(body) {
-    margin: 0;
-    font-family: 'Space Grotesk', 'Inter', system-ui, -apple-system, sans-serif;
-    background: radial-gradient(circle at 20% 20%, #1f2c33, #0a0f14 40%),
-      radial-gradient(circle at 80% 0%, #1d2b38, transparent 35%),
-      #0a0f14;
-    color: #f3f7fb;
-    min-height: 100vh;
-  }
-
-  .page {
-    padding: 20px clamp(12px, 3vw, 32px) 120px;
-    max-width: 1400px;
-    margin: 0 auto;
-    position: relative;
-    overflow-x: hidden;
-  }
-
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 24px;
-  }
-
-  .nav-header {
-      display: flex;
-      align-items: center;
-      gap: 20px;
-  }
-
-  .back-link {
-      color: #9fb5c9;
-      text-decoration: none;
-      font-size: 14px;
-      padding: 8px 12px;
-      border-radius: 8px;
-      background: rgba(255, 255, 255, 0.05);
-      transition: 0.2s;
-  }
-
-  .back-link:hover {
-      background: rgba(255, 255, 255, 0.1);
-      color: #f3f7fb;
-  }
-
-  .eyebrow {
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #9fb5c9;
-    font-size: 12px;
-    margin: 0;
-  }
-
-  h1 {
-    margin: 4px 0 0;
-    font-size: clamp(20px, 3vw, 28px);
-  }
-
-  .status-dot {
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    box-shadow: 0 0 12px #6fff7a;
-  }
-  .status-dot[data-state='disconnected'] {
-    background: #ff6b6b;
-    box-shadow: 0 0 8px #ff6b6b;
-  }
-  .status-dot[data-state='connected'] {
-    background: #6fff7a;
-  }
-  .status-dot[data-state='reconnecting'],
-  .status-dot[data-state='connecting'] {
-    background: #f4d35e;
-    box-shadow: 0 0 8px #f4d35e;
-  }
-
-  .grid {
-    display: grid;
-    grid-template-columns: minmax(320px, 1.1fr) minmax(360px, 1.4fr);
-    gap: 16px;
-  }
-
-  .glass {
-    background: linear-gradient(145deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.02));
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
-    border-radius: 20px;
-    backdrop-filter: blur(12px);
-  }
-
-  .glass-strong {
-    background: rgba(17, 24, 39, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(18px);
-  }
-
-  .chat-card {
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    min-height: 75vh;
-    gap: 10px;
-  }
-
-  .session-bar {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(100px, 1fr));
-    gap: 8px;
-    align-items: end;
-    padding: 10px;
-    border-radius: 14px;
-  }
-  .field label {
-    display: block;
-    font-size: 12px;
-    color: #9fb5c9;
-    margin-bottom: 4px;
-  }
-  .field select,
-  .field input {
-    width: 100%;
-    padding: 8px 10px;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 10px;
-    color: #f8fbff;
-  }
-  .field button {
-    width: 100%;
-    padding: 10px 12px;
-    border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.08);
-    color: #dbe7f5;
-    cursor: pointer;
-    transition: 0.2s ease;
-  }
-  .field button.active {
-    background: #52ff7d;
-    color: #041009;
-    box-shadow: 0 8px 20px rgba(82, 255, 125, 0.5);
-  }
-  .field.prompt {
-    grid-column: span 2;
-  }
-  .start {
-    align-self: stretch;
-    border: none;
-    background: linear-gradient(120deg, #52ff7d, #29d17a);
-    color: #041009;
-    font-weight: 800;
-    border-radius: 12px;
-    cursor: pointer;
-    padding: 12px;
-    box-shadow: 0 12px 24px rgba(82, 255, 125, 0.45);
-  }
-  .start:disabled {
-    opacity: 0.7;
-    cursor: not-allowed;
-  }
-
-  .error-banner {
-    padding: 10px;
-    border-radius: 12px;
-    color: #ffb4b4;
-    border: 1px solid rgba(255, 100, 100, 0.4);
-  }
-
-  .tabs {
-    display: inline-flex;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.04);
-    padding: 4px;
-    gap: 6px;
-  }
-  .tabs button {
-    border: none;
-    background: transparent;
-    color: #dbe7f5;
-    padding: 8px 12px;
-    border-radius: 10px;
-    cursor: pointer;
-    transition: 0.2s ease;
-    font-weight: 600;
-  }
-  .tabs button.active {
-    background: #52ff7d;
-    color: #041009;
-    box-shadow: 0 8px 20px rgba(82, 255, 125, 0.5);
-  }
-
-  .messages {
-    flex: 1;
-    margin: 4px 0 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    overflow-y: auto;
-    padding-right: 4px;
-  }
-
-  .bubble {
-    padding: 14px;
-    border-radius: 16px;
-    background: linear-gradient(160deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
-    border: 1px solid rgba(255, 255, 255, 0.08);
-  }
-  .bubble[data-kind='stderr'] {
-    border-color: rgba(255, 120, 120, 0.5);
-  }
-  .bubble[data-kind='diff'] {
-    border-color: rgba(82, 255, 125, 0.6);
-  }
-  .bubble-meta {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 6px;
-    color: #9fb5c9;
-    font-size: 12px;
-  }
-  .role {
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    font-weight: 700;
-    color: #8fe6ab;
-  }
-  .bubble p {
-    margin: 0;
-    line-height: 1.5;
-  }
-  .diff {
-    margin: 0;
-    padding: 10px;
-    border-radius: 12px;
-    background: rgba(0, 0, 0, 0.35);
-    font-family: 'SFMono-Regular', Menlo, Consolas, monospace;
-    white-space: pre-wrap;
-  }
-
-  .stream {
-    flex: 1;
-    margin: 12px 0;
-    padding: 12px;
-    border-radius: 14px;
-    background: rgba(0, 0, 0, 0.35);
-    font-family: 'SFMono-Regular', Menlo, Consolas, monospace;
-    color: #c0d1e5;
-    overflow-y: auto;
-  }
-  .stream p {
-    margin: 0 0 6px;
-    white-space: pre-wrap;
-  }
-  .stream .stderr {
-    color: #ffb4b4;
-  }
-  .stream .exit {
-    color: #8fe6ab;
-  }
-  .stream .meta {
-    color: #9fb5c9;
-  }
-  .ansi-bold {
-    font-weight: 700;
-  }
-  .ansi-red {
-    color: #ffb4b4;
-  }
-  .ansi-green {
-    color: #8fe6ab;
-  }
-  .ansi-yellow {
-    color: #f4d35e;
-  }
-  .ansi-blue {
-    color: #8bbcff;
-  }
-  .ansi-dim {
-    color: #9fb5c9;
-  }
-
-  .input-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    border-radius: 14px;
-  }
-  .input-row input {
-    flex: 1;
-    background: transparent;
-    border: none;
-    color: #f8fbff;
-    font-size: 15px;
-    outline: none;
-  }
-  .input-row button {
-    width: 42px;
-    height: 42px;
-    border-radius: 50%;
-    border: none;
-    background: #52ff7d;
-    color: #041009;
-    font-weight: 800;
-    cursor: pointer;
-    box-shadow: 0 10px 24px rgba(82, 255, 125, 0.45);
-  }
-
-  .preview-card {
-    padding: 14px;
-    min-height: 75vh;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .preview-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-  .pill {
-    padding: 6px 10px;
-    background: rgba(255, 255, 255, 0.08);
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-  .preview-frame {
-    flex: 1;
-    border-radius: 16px;
-    overflow: hidden;
-    background: #0d141b;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-  }
-  iframe {
-    width: 100%;
-    height: 100%;
-    border: none;
-    background: #0d141b;
-  }
-
-  .mobile-nav {
-    display: none;
-  }
-  .mobile-preview {
-    display: none;
-  }
-
-  @media (max-width: 960px) {
-    .grid {
-      grid-template-columns: 1fr;
-    }
-    .preview-card {
-      display: none;
-    }
-    .session-bar {
-      grid-template-columns: repeat(2, minmax(140px, 1fr));
-    }
-    .field.prompt {
-      grid-column: span 2;
-    }
-
-    .mobile-preview {
-      display: block;
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.6);
-      backdrop-filter: blur(10px);
-      transform: translateX(100%);
-      transition: transform 0.35s ease;
-      z-index: 8;
-    }
-    .mobile-preview.open {
-      transform: translateX(0);
-    }
-    .mobile-preview .preview-frame {
-      height: 100%;
-      border-radius: 0;
-    }
-
-    .mobile-nav {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      position: fixed;
-      left: 50%;
-      bottom: 18px;
-      transform: translateX(-50%);
-      width: min(420px, 94vw);
-      padding: 14px;
-      border-radius: 20px;
-      z-index: 9;
-      box-shadow: 0 24px 50px rgba(0, 0, 0, 0.4);
-    }
-    .nav-buttons {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 8px;
-    }
-    .nav-buttons button {
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 14px;
-      padding: 10px;
-      background: rgba(255, 255, 255, 0.06);
-      color: #dbe7f5;
-      font-weight: 700;
-      cursor: pointer;
-      transition: 0.2s ease;
-    }
-    .nav-buttons button.active {
-      background: #52ff7d;
-      color: #041009;
-      box-shadow: 0 10px 22px rgba(82, 255, 125, 0.4);
-    }
-    .nav-buttons .dot {
-      width: 10px;
-      height: 10px;
-      background: currentColor;
-      display: inline-block;
-      border-radius: 50%;
-      margin-right: 6px;
-    }
-    .input-shell {
-      display: flex;
-      align-items: center;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 14px;
-      padding: 10px;
-      gap: 10px;
-    }
-    .input-shell input {
-      flex: 1;
-      border: none;
-      background: transparent;
-      color: #f8fbff;
-      font-size: 15px;
-      outline: none;
-    }
-    .input-shell button {
-      width: 42px;
-      height: 42px;
-      border-radius: 50%;
-      border: none;
-      background: #52ff7d;
-      color: #041009;
-      font-weight: 800;
-      cursor: pointer;
-    }
-  }
-</style>

@@ -1,0 +1,10 @@
+[
+  {
+    "id": "686fa3cd-60d6-452a-9a47-97ecc7d031f2",
+    "project": "7c613427-6aa5-4619-abd3-b74fe55868b6",
+    "agent": "gemini",
+    "prompt": "Test App",
+    "interactive": true,
+    "cwd": "workspaces/project-2z4cmh"
+  }
+]
