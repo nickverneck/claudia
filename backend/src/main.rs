@@ -14,6 +14,7 @@ use actix_web::{
     App, Error, HttpRequest, HttpResponse, HttpServer, Responder,
 };
 use actix_web_actors::ws;
+use actix_cors::Cors;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -634,8 +635,15 @@ async fn main() -> std::io::Result<()> {
     println!("Starting server on 0.0.0.0:{port}");
 
     HttpServer::new(move || {
+        let cors = Cors::default()
+            .allow_any_origin()
+            .allow_any_method()
+            .allow_any_header()
+            .max_age(3600);
+
         App::new()
             .app_data(state.clone())
+            .wrap(cors)
             .wrap(Logger::default())
             .service(health)
             .service(create_project)
