@@ -10,6 +10,14 @@ export default defineConfig({
 			'@motionone/svelte': path.resolve('./node_modules/@motionone/svelte/dist/index.js')
 		}
 	},
+	server: {
+		port: 3200,
+		strictPort: true
+	},
+	preview: {
+		port: 3200,
+		strictPort: true
+	},
 	ssr: {
 		noExternal: ['@motionone/svelte']
 	}

@@ -601,9 +601,9 @@ async fn main() -> std::io::Result<()> {
         .init();
 
     let port: u16 = std::env::var("PORT")
-        .unwrap_or_else(|_| "8080".into())
+        .unwrap_or_else(|_| "3201".into())
         .parse()
-        .unwrap_or(8080);
+        .unwrap_or(3201);
 
     let storage_dir = std::env::var("STATE_DIR")
         .map(PathBuf::from)

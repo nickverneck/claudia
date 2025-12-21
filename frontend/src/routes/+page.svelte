@@ -11,7 +11,7 @@
     ts: number;
   };
 
-  const backendUrl = 'http://localhost:8080';
+  const backendUrl = 'http://localhost:3201';
 
   let tab: Tab = 'chat';
   let wsStatus: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' = 'disconnected';
